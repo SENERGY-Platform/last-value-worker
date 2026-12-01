@@ -18,6 +18,8 @@ package docker
 
 import (
 	"context"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"net"
 	"strconv"
 	"sync"
@@ -54,7 +56,10 @@ func Kafka(ctx context.Context, wg *sync.WaitGroup, zookeeperUrl string) (kafkaU
 				wait.ForLog("INFO Awaiting socket connections on"),
 				wait.ForListeningPort("9092/tcp"),
 			),
-			ExposedPorts:    []string{strconv.Itoa(kafkaport) + ":9092"},
+			ExposedPorts: []string{"9092/tcp"},
+			HostConfigModifier: func(hostConfig *container.HostConfig) {
+				hostConfig.PortBindings = network.PortMap{network.MustParsePort("9092/tcp"): {{HostPort: strconv.Itoa(kafkaport)}}}
+			},
 			AlwaysPullImage: false,
 			Env: map[string]string{
 				"ALLOW_PLAINTEXT_LISTENER":             "yes",
