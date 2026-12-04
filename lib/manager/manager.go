@@ -214,31 +214,50 @@ func (wd *Manager) consumeData(_ string, msgs []*sarama.ConsumerMessage) error {
 		return err
 	}
 
-	wg := &sync.WaitGroup{}
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-		sErr := wd.psqlPublisher.Publish(envelopes, timestamps, service)
-		if sErr != nil {
-			err = sErr
+	hasCorrection := false
+	for _, envelope := range envelopes {
+		if envelope.Correction != nil {
+			hasCorrection = true
+			break
 		}
-	}()
+	}
 
 	var sizes []int
-
-	go func() {
-		defer wg.Done()
-		var sErr error
-		sizes, sErr = wd.memcached.Publish(envelopes, timestamps, service)
-		if sErr != nil {
-			err = sErr
+	if hasCorrection {
+		// the cache is rebuilt from the table when a correction deletes its point, so the table is written first
+		err = wd.psqlPublisher.Publish(envelopes, timestamps, service)
+		if err != nil {
+			return err
 		}
-	}()
+		sizes, err = wd.memcached.Publish(envelopes, timestamps, service, wd.psqlPublisher.ReadLatest)
+		if err != nil {
+			return err
+		}
+	} else {
+		wg := &sync.WaitGroup{}
+		wg.Add(2)
 
-	wg.Wait()
-	if err != nil {
-		return err
+		go func() {
+			defer wg.Done()
+			sErr := wd.psqlPublisher.Publish(envelopes, timestamps, service)
+			if sErr != nil {
+				err = sErr
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			var sErr error
+			sizes, sErr = wd.memcached.Publish(envelopes, timestamps, service, wd.psqlPublisher.ReadLatest)
+			if sErr != nil {
+				err = sErr
+			}
+		}()
+
+		wg.Wait()
+		if err != nil {
+			return err
+		}
 	}
 
 	go collectMetrics(envelopes, sizes)

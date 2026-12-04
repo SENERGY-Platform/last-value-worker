@@ -82,6 +82,21 @@ type Envelope struct {
 	DeviceId  string                 `json:"device_id,omitempty"`
 	ServiceId string                 `json:"service_id,omitempty"`
 	Value     map[string]interface{} `json:"value"`
+	// Correction is set if the message corrects the point at its record time (or senergy/time_path) instead of
+	// adding a new one. A correction with a nil Value deletes that point.
+	Correction *Correction `json:"correction,omitempty"`
+}
+
+type Correction struct {
+	// Previous is the value the correction replaces, same form as Value; optional
+	Previous map[string]interface{} `json:"previous,omitempty"`
+	// Source names the originator of the correction, optional
+	Source string `json:"source,omitempty"`
+}
+
+// IsDeletion reports whether the message removes the point at its time without writing a new one.
+func (e Envelope) IsDeletion() bool {
+	return e.Correction != nil && e.Value == nil
 }
 
 const (

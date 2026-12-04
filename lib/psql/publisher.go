@@ -149,63 +149,9 @@ func (publisher *Publisher) Publish(mixedEnvelopes []meta.Envelope, mixedTimesta
 			return err
 		}
 		table := "device:" + shortDeviceId + "_" + "service:" + shortServiceId
-		rows := []string{}
-		for i, envelope := range envelopes {
-			values := make([]string, len(fieldNames))
-			m, err := flatten(deviceId, envelope.Value, fieldNames, "")
-			if err != nil {
-				log.Logger.Warn("Could not flatten message, message ignored", attributes.ErrorKey, err)
-				continue
-			}
-
-			t := deviceTimestamps[deviceId][i]
-
-			tOverride, err := publisher.memcached.GetTimestampFromMessage(envelopes[i].Value, service)
-			if err != nil {
-				log.Logger.Warn("Could not get timestamp, message ignored", attributes.ErrorKey, err)
-				continue
-			}
-			if tOverride != nil {
-				t = *tOverride
-			}
-
-			for j, fieldName := range fieldNames {
-				if j == 0 {
-					values[j] = "'" + t.UTC().Format(time.RFC3339Nano) + "'"
-				} else {
-					v, ok := m[fieldName]
-					if !ok || v == nil {
-						values[j] = "NULL"
-					} else {
-						values[j] = strings.ReplaceAll(fmt.Sprintf("%v", v), "\u0000", "")
-					}
-				}
-			}
-			rows = append(rows, "("+strings.Join(values, ", ")+")")
-		}
-		if len(rows) == 0 {
-			return nil
-		}
-		query := "INSERT INTO \"" + table + "\" (\""
-		query += strings.Join(fieldNames, "\", \"") + "\") VALUES " + strings.Join(rows, ", ") + ";"
-		if publisher.debug {
-			log.Logger.Debug("Executing query", "query", query)
-		}
-		_, err = publisher.db.Exec(context.Background(), query)
+		err = publisher.publishDevice(table, deviceId, envelopes, deviceTimestamps[deviceId], fieldNames, service)
 		if err != nil {
-			if strings.Contains(err.Error(), "SQLSTATE 42P01") {
-				log.Logger.Warn("Device deleted?", attributes.ErrorKey, err)
-				err = nil
-			} else if strings.Contains(err.Error(), "SQLSTATE 42703") {
-				log.Logger.Warn("Device message outdated?", attributes.ErrorKey, err)
-				err = nil
-			} else if strings.Contains(err.Error(), "SQLSTATE 22003") {
-				log.Logger.Warn("Integer too big, message ignored", attributes.ErrorKey, err)
-				err = nil
-			} else {
-				err = errors.Join(errors.New(query), err)
-				return err
-			}
+			return err
 		}
 		if publisher.debug {
 			log.Logger.Debug("Postgres publishing took", "duration", time.Since(start))
@@ -214,7 +160,127 @@ func (publisher *Publisher) Publish(mixedEnvelopes []meta.Envelope, mixedTimesta
 			log.Logger.Warn("finished slow timescale publisher call", "duration", time.Since(start), "device_id", deviceId, "service_id", service.Id)
 		}
 	}
-	return err
+	return nil
+}
+
+// publishDevice writes the envelopes of one device in order. Consecutive plain values are one INSERT; a correction
+// writes what is pending first and then runs in a transaction of its own.
+func (publisher *Publisher) publishDevice(table string, deviceId string, envelopes []meta.Envelope, timestamps []time.Time, fieldNames []string, service meta.Service) error {
+	rows := []string{}
+	correctedTimes := []time.Time{}
+	flush := func() error {
+		if len(rows) == 0 {
+			return nil
+		}
+		query := insertQuery(table, fieldNames, rows)
+		rows = []string{}
+		if publisher.debug {
+			log.Logger.Debug("Executing query", "query", query)
+		}
+		_, err := publisher.db.Exec(context.Background(), query)
+		return ignoreKnownError(query, err)
+	}
+	for i, envelope := range envelopes {
+		m, err := flatten(deviceId, envelope.Value, fieldNames, "")
+		if err != nil {
+			log.Logger.Warn("Could not flatten message, message ignored", attributes.ErrorKey, err)
+			continue
+		}
+		t, err := publisher.memcached.GetEnvelopeTimestamp(envelope, timestamps[i], service)
+		if err != nil {
+			log.Logger.Warn("Could not get timestamp, message ignored", attributes.ErrorKey, err)
+			continue
+		}
+		if envelope.Correction == nil {
+			rows = append(rows, buildRow(fieldNames, m, t))
+			continue
+		}
+		if err = flush(); err != nil {
+			return err
+		}
+		row := ""
+		if !envelope.IsDeletion() {
+			row = buildRow(fieldNames, m, t)
+		}
+		if err = publisher.correct(table, fieldNames, t, row, envelope.Correction.Source); err != nil {
+			return err
+		}
+		correctedTimes = append(correctedTimes, t)
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	// outside of the transactions: refresh_continuous_aggregate can't run in one
+	publisher.refreshContinuousAggregates(table, correctedTimes)
+	return nil
+}
+
+func insertQuery(table string, fieldNames []string, rows []string) string {
+	return "INSERT INTO \"" + table + "\" (\"" + strings.Join(fieldNames, "\", \"") + "\") VALUES " + strings.Join(rows, ", ") + ";"
+}
+
+func buildRow(fieldNames []string, m map[string]interface{}, t time.Time) string {
+	values := make([]string, len(fieldNames))
+	for j, fieldName := range fieldNames {
+		if j == 0 {
+			values[j] = "'" + t.UTC().Format(time.RFC3339Nano) + "'"
+		} else {
+			v, ok := m[fieldName]
+			if !ok || v == nil {
+				values[j] = "NULL"
+			} else {
+				values[j] = strings.ReplaceAll(fmt.Sprintf("%v", v), "\u0000", "")
+			}
+		}
+	}
+	return "(" + strings.Join(values, ", ") + ")"
+}
+
+// ignoreKnownError drops the errors of messages that can't be written and never will be, e.g. of deleted devices.
+func ignoreKnownError(query string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "SQLSTATE 42P01") {
+		log.Logger.Warn("Device deleted?", attributes.ErrorKey, err)
+		return nil
+	} else if strings.Contains(err.Error(), "SQLSTATE 42703") {
+		log.Logger.Warn("Device message outdated?", attributes.ErrorKey, err)
+		return nil
+	} else if strings.Contains(err.Error(), "SQLSTATE 22003") {
+		log.Logger.Warn("Integer too big, message ignored", attributes.ErrorKey, err)
+		return nil
+	}
+	return errors.Join(errors.New(query), err)
+}
+
+// correct deletes every row at t and then writes row, in one transaction; without row it only deletes.
+// The delete takes t as text like the insert does, so both round to the same microsecond.
+func (publisher *Publisher) correct(table string, fieldNames []string, t time.Time, row string, source string) (err error) {
+	ctx := context.Background()
+	deleteQuery := "DELETE FROM \"" + table + "\" WHERE \"time\" = $1::text::timestamptz;"
+	query := deleteQuery
+	if row != "" {
+		query = insertQuery(table, fieldNames, []string{row})
+	}
+	log.Logger.Info("Applying correction", "table", table, "time", t.UTC().Format(time.RFC3339Nano), "delete_only", row == "", "source", source)
+	if publisher.debug {
+		log.Logger.Debug("Executing correction", "query", query)
+	}
+	tx, err := publisher.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback(ctx) // no-op after commit
+	}()
+	if _, err = tx.Exec(ctx, deleteQuery, t.UTC().Format(time.RFC3339Nano)); err == nil && row != "" {
+		_, err = tx.Exec(ctx, query)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	return ignoreKnownError(query, err)
 }
 
 func flatten(deviceId string, m map[string]interface{}, fieldNames []string, prefix string) (values map[string]interface{}, err error) {

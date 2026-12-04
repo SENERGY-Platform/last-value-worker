@@ -101,3 +101,33 @@ func (this *Memcached) GetService(serviceId string) (service meta.Service, code 
 	}
 	return service, http.StatusOK, err
 }
+
+// ErrNoCorrectionTime is returned for a deletion of a service with a time path: the time of the point is part of the
+// value, which a deletion does not carry, and the correction names no previous value to take it from.
+var ErrNoCorrectionTime = errors.New("can't determine time of point to delete: service has a time path and the correction has no previous value")
+
+// GetEnvelopeTimestamp returns the time of the point an envelope writes or, for a correction, replaces or deletes.
+// It is senergy/time_path of the value or, without one, the record time. A deletion has no value, so the time path is
+// read from the previous value of the correction.
+func (this *Memcached) GetEnvelopeTimestamp(envelope meta.Envelope, recordTime time.Time, service meta.Service) (time.Time, error) {
+	source := envelope.Value
+	if envelope.IsDeletion() {
+		source = envelope.Correction.Previous
+		if source == nil {
+			for _, attr := range service.Attributes {
+				if attr.Key == meta.TimeAttributeKey && len(attr.Value) > 0 {
+					return recordTime, ErrNoCorrectionTime
+				}
+			}
+			return recordTime, nil
+		}
+	}
+	t, err := this.GetTimestampFromMessage(source, service)
+	if err != nil {
+		return recordTime, err
+	}
+	if t != nil {
+		return *t, nil
+	}
+	return recordTime, nil
+}

@@ -27,13 +27,22 @@ import (
 )
 
 func Timescale(ctx context.Context, wg *sync.WaitGroup) (host string, port int, user string, pw string, db string, err error) {
-	log.Logger.Info("start timescale")
+	return timescale(ctx, wg, "timescale/timescaledb:2.3.0-pg13")
+}
+
+// TimescaleImage starts the given timescaledb image.
+func TimescaleImage(ctx context.Context, wg *sync.WaitGroup, image string) (host string, port int, user string, pw string, db string, err error) {
+	return timescale(ctx, wg, image)
+}
+
+func timescale(ctx context.Context, wg *sync.WaitGroup, image string) (host string, port int, user string, pw string, db string, err error) {
+	log.Logger.Info("start timescale", "image", image)
 	pw = "postgrespw"
 	user = "postgres"
 	db = "postgres"
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "timescale/timescaledb:2.3.0-pg13",
+			Image: image,
 			Tmpfs: map[string]string{},
 			WaitingFor: wait.ForAll(
 				wait.ForListeningPort("5432/tcp"),
