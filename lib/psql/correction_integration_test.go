@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -369,5 +370,102 @@ func TestDeletionCache(t *testing.T) {
 	e.publish([]meta.Envelope{envelope(deviceId, nil, &meta.Correction{})}, []time.Time{day(1)})
 	if _, _, ok := e.cached(deviceId); ok {
 		t.Errorf("entry of an empty table is still cached")
+	}
+}
+
+func previous(level *float64) *meta.Correction {
+	var v interface{}
+	if level != nil {
+		v = *level
+	}
+	return &meta.Correction{Previous: map[string]interface{}{"metrics": map[string]interface{}{"level": v}}}
+}
+
+// rows reads the values of the table at a time, ascending
+func (e *env) rows(table string, at time.Time) (result []float64) {
+	e.test.Helper()
+	rows, err := e.pub.db.Query(e.ctx, `SELECT "metrics.level" FROM `+quoteIdentifier(table)+` WHERE time = $1::text::timestamptz ORDER BY 1`, at.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		e.test.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v float64
+		if err = rows.Scan(&v); err != nil {
+			e.test.Fatal(err)
+		}
+		result = append(result, v)
+	}
+	return result
+}
+
+func TestCorrectionWithPrevious(t *testing.T) {
+	e := setup(t)
+	deviceId, table := e.device()
+	insertAt := func(at time.Time, levels ...float64) {
+		for _, l := range levels {
+			e.exec(`INSERT INTO `+quoteIdentifier(table)+` ("time", "metrics.level") VALUES ($1::text::timestamptz, $2)`, at.Format(time.RFC3339Nano), l)
+		}
+	}
+	check := func(label string, at time.Time, want ...float64) {
+		t.Helper()
+		if got := e.rows(table, at); !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", label, got, want)
+		}
+	}
+
+	insertAt(day(1), 1, 2)
+	insertAt(day(2), 3, 4)
+	insertAt(day(3), 0.1, 5)
+	e.refreshAll(table)
+	if n := e.compress(table); n < 3 {
+		t.Fatalf("expected 3 compressed chunks, got %d", n)
+	}
+
+	e.publish([]meta.Envelope{envelope(deviceId, f(20), previous(f(2)))}, []time.Time{day(1)})
+	check("replacement of one of two rows", day(1), 1, 20)
+
+	e.publish([]meta.Envelope{envelope(deviceId, nil, previous(f(1)))}, []time.Time{day(1)})
+	check("deletion of one of two rows", day(1), 20)
+
+	e.publish([]meta.Envelope{envelope(deviceId, f(30), previous(f(99)))}, []time.Time{day(2)})
+	check("replacement without a matching row writes the value", day(2), 3, 4, 30)
+
+	e.publish([]meta.Envelope{envelope(deviceId, nil, previous(f(99)))}, []time.Time{day(2)})
+	check("deletion without a matching row", day(2), 3, 4, 30)
+
+	e.publish([]meta.Envelope{envelope(deviceId, f(0.2), previous(f(0.1)))}, []time.Time{day(3)})
+	check("a fraction matches the stored double", day(3), 0.2, 5)
+
+	mismatch := &meta.Correction{Previous: map[string]interface{}{"metrics": map[string]interface{}{"level": "abc"}}}
+	e.publish([]meta.Envelope{envelope(deviceId, nil, mismatch)}, []time.Time{day(3)})
+	check("a previous value of another type matches no row", day(3), 0.2, 5)
+	e.publish([]meta.Envelope{envelope(deviceId, f(6), mismatch)}, []time.Time{day(3)})
+	check("a replacement with a previous value of another type writes the value", day(3), 0.2, 5, 6)
+
+	noColumn := &meta.Correction{Previous: map[string]interface{}{"metrics": map[string]interface{}{"level": 0.2, "gone": 1}}}
+	e.publish([]meta.Envelope{envelope(deviceId, nil, noColumn)}, []time.Time{day(3)})
+	check("a previous field without a column matches no row", day(3), 0.2, 5, 6)
+
+	e.publish([]meta.Envelope{envelope(deviceId, nil, previous(nil))}, []time.Time{day(2)})
+	check("null in previous compares the time only", day(2))
+}
+
+func TestDeletionCacheWithPrevious(t *testing.T) {
+	e := setup(t)
+	deviceId, table := e.device()
+
+	e.publish([]meta.Envelope{envelope(deviceId, f(1), nil), envelope(deviceId, f(2), nil)}, []time.Time{day(1), day(2)})
+	e.exec(`INSERT INTO `+quoteIdentifier(table)+` ("time", "metrics.level") VALUES ($1::text::timestamptz, 3)`, day(2).Format(time.RFC3339Nano))
+
+	// another row at the cached time is deleted, the cached one stays
+	e.publish([]meta.Envelope{envelope(deviceId, nil, previous(f(3)))}, []time.Time{day(2)})
+	if v, at, ok := e.cached(deviceId); !ok || v != 2 || !at.Equal(day(2)) {
+		t.Errorf("deletion of another row at the cached time: got %v at %v (%v)", v, at, ok)
+	}
+	// the cached row is deleted, the youngest remaining one is read from the table
+	e.publish([]meta.Envelope{envelope(deviceId, nil, previous(f(2)))}, []time.Time{day(2)})
+	if v, at, ok := e.cached(deviceId); !ok || v != 1 || !at.Equal(day(1)) {
+		t.Errorf("deletion of the cached row: got %v at %v (%v), want 1 at %v", v, at, ok, day(1))
 	}
 }

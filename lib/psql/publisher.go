@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +33,8 @@ import (
 	"github.com/SENERGY-Platform/last-value-worker/lib/log"
 	"github.com/SENERGY-Platform/last-value-worker/lib/memcached"
 	"github.com/SENERGY-Platform/last-value-worker/lib/meta"
+	tableworker "github.com/SENERGY-Platform/timescale-tableworker/pkg/lib/handler"
+	"github.com/jackc/pgx/v4"
 	"github.com/jackc/pgx/v4/pgxpool"
 	_ "github.com/lib/pq"
 )
@@ -202,7 +205,15 @@ func (publisher *Publisher) publishDevice(table string, deviceId string, envelop
 		if !envelope.IsDeletion() {
 			row = buildRow(fieldNames, m, t)
 		}
-		if err = publisher.correct(table, fieldNames, t, row, envelope.Correction.Source); err != nil {
+		var previous map[string]interface{}
+		if envelope.Correction.Previous != nil {
+			previous, err = flatten(deviceId, envelope.Correction.Previous, fieldNames, "")
+			if err != nil {
+				log.Logger.Warn("Could not flatten previous value of correction, message ignored", attributes.ErrorKey, err)
+				continue
+			}
+		}
+		if err = publisher.correct(table, fieldNames, t, row, previous, meta.TimePath(service), envelope.Correction.Source); err != nil {
 			return err
 		}
 		correctedTimes = append(correctedTimes, t)
@@ -229,11 +240,16 @@ func buildRow(fieldNames []string, m map[string]interface{}, t time.Time) string
 			if !ok || v == nil {
 				values[j] = "NULL"
 			} else {
-				values[j] = strings.ReplaceAll(fmt.Sprintf("%v", v), "\u0000", "")
+				values[j] = literal(v)
 			}
 		}
 	}
 	return "(" + strings.Join(values, ", ") + ")"
+}
+
+// literal writes a flattened value as SQL; flatten quotes strings already
+func literal(v interface{}) string {
+	return strings.ReplaceAll(fmt.Sprintf("%v", v), "\u0000", "")
 }
 
 // ignoreKnownError drops the errors of messages that can't be written and never will be, e.g. of deleted devices.
@@ -254,19 +270,19 @@ func ignoreKnownError(query string, err error) error {
 	return errors.Join(errors.New(query), err)
 }
 
-// correct deletes every row at t and then writes row, in one transaction; without row it only deletes.
+// correct deletes the rows at t and then writes row, in one transaction; without row it only deletes.
+// With previous (flattened like a value) only the rows that hold it are deleted, see previousCondition. row is written
+// even if none does.
 // The delete takes t as text like the insert does, so both round to the same microsecond.
-func (publisher *Publisher) correct(table string, fieldNames []string, t time.Time, row string, source string) (err error) {
+func (publisher *Publisher) correct(table string, fieldNames []string, t time.Time, row string, previous map[string]interface{}, timePath string, source string) (err error) {
 	ctx := context.Background()
-	deleteQuery := "DELETE FROM \"" + table + "\" WHERE \"time\" = $1::text::timestamptz;"
+	at := t.UTC().Format(time.RFC3339Nano)
+	deleteQuery := "DELETE FROM \"" + table + "\" WHERE \"time\" = $1::text::timestamptz"
 	query := deleteQuery
 	if row != "" {
 		query = insertQuery(table, fieldNames, []string{row})
 	}
-	log.Logger.Info("Applying correction", "table", table, "time", t.UTC().Format(time.RFC3339Nano), "delete_only", row == "", "source", source)
-	if publisher.debug {
-		log.Logger.Debug("Executing correction", "query", query)
-	}
+	log.Logger.Info("Applying correction", "table", table, "time", at, "delete_only", row == "", "with_previous", previous != nil, "source", source)
 	tx, err := publisher.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -274,13 +290,100 @@ func (publisher *Publisher) correct(table string, fieldNames []string, t time.Ti
 	defer func() {
 		_ = tx.Rollback(ctx) // no-op after commit
 	}()
-	if _, err = tx.Exec(ctx, deleteQuery, t.UTC().Format(time.RFC3339Nano)); err == nil && row != "" {
+	condition := ""
+	if len(previous) > 0 {
+		condition, err = previousCondition(ctx, tx, table, previous, timePath)
+		if err != nil {
+			return ignoreKnownError(query, err)
+		}
+	}
+	deleted, err := deleteRows(ctx, tx, deleteQuery+condition+";", at)
+	if err != nil && condition != "" && isMismatchError(err) {
+		// previous can't be compared with the columns, so no row holds it
+		log.Logger.Warn("Previous value of correction does not fit the columns", "table", table, "time", at, attributes.ErrorKey, err)
+		deleted, err = 0, nil
+	}
+	if publisher.debug {
+		log.Logger.Debug("Executing correction", "delete", deleteQuery+condition, "query", query)
+	}
+	if err == nil && row != "" {
 		_, err = tx.Exec(ctx, query)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
+	if err == nil && condition != "" && deleted == 0 {
+		log.Logger.Warn("No point at the time of the correction holds its previous value", "table", table, "time", at, "source", source)
+	}
 	return ignoreKnownError(query, err)
+}
+
+// deleteRows runs query in a savepoint, so that an error leaves tx usable.
+func deleteRows(ctx context.Context, tx pgx.Tx, query string, at string) (int64, error) {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tag, err := savepoint.Exec(ctx, query, at)
+	if err != nil {
+		_ = savepoint.Rollback(ctx)
+		return 0, err
+	}
+	return tag.RowsAffected(), savepoint.Commit(ctx)
+}
+
+// isMismatchError reports the errors of a value that can't be cast to or compared with the type of its column.
+func isMismatchError(err error) bool {
+	for _, code := range []string{"22P02", "22003", "22007", "22008", "42846", "42883"} {
+		if strings.Contains(err.Error(), "SQLSTATE "+code) {
+			return true
+		}
+	}
+	return false
+}
+
+// previousCondition returns the part of the WHERE clause that selects the rows holding previous: each column that
+// previous carries a value for must equal it. Fields previous sets to null are not compared, and neither is the field
+// of senergy/time_path, which the time column compares already. A field without a column matches no row. A value is
+// written as the insert writes it and cast to the type of its column, so it compares equal to what the insert stored.
+// The fields are the ones meta.Correction.PreviousFields names, which the cache compares.
+func previousCondition(ctx context.Context, tx pgx.Tx, table string, previous map[string]interface{}, timePath string) (string, error) {
+	rows, err := tx.Query(ctx, "SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = $1::text::regclass AND attnum > 0 AND NOT attisdropped", quoteIdentifier(table))
+	if err != nil {
+		return "", err
+	}
+	types := map[string]string{}
+	for rows.Next() {
+		var name, typ string
+		if err = rows.Scan(&name, &typ); err != nil {
+			rows.Close()
+			return "", err
+		}
+		types[name] = typ
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return "", err
+	}
+	condition := ""
+	for _, path := range slices.Sorted(maps.Keys(previous)) {
+		v := previous[path]
+		if v == nil || path == timePath {
+			continue
+		}
+		column := columnName(path)
+		typ, ok := types[column]
+		if !ok {
+			return " AND FALSE", nil
+		}
+		condition += " AND " + quoteIdentifier(column) + " = (" + literal(v) + ")::" + typ
+	}
+	return condition, nil
+}
+
+// columnName is the column of a field path, as the table worker names it.
+func columnName(path string) string {
+	return strings.ReplaceAll(tableworker.HashFieldNameIfNeeded(path), "\"", "")
 }
 
 func flatten(deviceId string, m map[string]interface{}, fieldNames []string, prefix string) (values map[string]interface{}, err error) {

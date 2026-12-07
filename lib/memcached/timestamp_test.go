@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/SENERGY-Platform/last-value-worker/lib/meta"
+	"github.com/bradfitz/gomemcache/memcache"
 )
 
 func TestGetEnvelopeTimestamp(t *testing.T) {
@@ -41,5 +42,30 @@ func TestGetEnvelopeTimestamp(t *testing.T) {
 	_, err = mc.GetEnvelopeTimestamp(meta.Envelope{Correction: &meta.Correction{}}, record, withPath)
 	if !errors.Is(err, ErrNoCorrectionTime) {
 		t.Errorf("deletion with time path and no previous: got %v", err)
+	}
+}
+
+func TestHoldsPrevious(t *testing.T) {
+	item, err := marshalEntry(time.Now(), map[string]interface{}{"m": map[string]interface{}{"level": 2, "unit": "kWh"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := &memcache.Item{Value: item}
+	tests := map[string]struct {
+		fields map[string]interface{}
+		want   bool
+	}{
+		"no fields":           {fields: map[string]interface{}{}, want: true},
+		"same value":          {fields: map[string]interface{}{"m.level": 2.0}, want: true},
+		"all fields":          {fields: map[string]interface{}{"m.level": 2.0, "m.unit": "kWh"}, want: true},
+		"other value":         {fields: map[string]interface{}{"m.level": 3.0}, want: false},
+		"field not in cached": {fields: map[string]interface{}{"m.other": 1.0}, want: false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := holdsPrevious(entry, tc.fields); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -137,3 +137,13 @@ func jsonDiff(a, b map[string]interface{}) string {
 
 	return diff.String()
 }
+
+func TestColumnName(t *testing.T) {
+	if got := columnName("metrics.level"); got != "metrics.level" {
+		t.Errorf("short path: got %q", got)
+	}
+	long := strings.Repeat("a", 40) + "." + strings.Repeat("b", 40)
+	if got := columnName(long); got == long || len(got) > 63 || strings.Contains(got, `"`) {
+		t.Errorf("long path is not hashed like the table worker does: %q", got)
+	}
+}

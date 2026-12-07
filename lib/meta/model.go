@@ -88,10 +88,50 @@ type Envelope struct {
 }
 
 type Correction struct {
-	// Previous is the value the correction replaces, same form as Value; optional
+	// Previous is the value the correction replaces, same form as Value; optional. If set, the correction applies only
+	// to the rows at its time that hold previous in each field previous carries (see PreviousFields).
 	Previous map[string]interface{} `json:"previous,omitempty"`
 	// Source names the originator of the correction, optional
 	Source string `json:"source,omitempty"`
+}
+
+// PreviousFields returns the fields a point must hold to be the one the correction replaces or deletes, keyed by
+// their dot-separated path in the value. Fields previous leaves out or sets to null are not compared, and neither is
+// the field of senergy/time_path: the time of the point is compared already. An empty result, as for a correction
+// without previous, matches every point at the time.
+func (c *Correction) PreviousFields(service Service) map[string]interface{} {
+	result := map[string]interface{}{}
+	if c == nil || c.Previous == nil {
+		return result
+	}
+	collectFields(c.Previous, "", result)
+	if timePath := TimePath(service); timePath != "" {
+		delete(result, timePath)
+	}
+	return result
+}
+
+// collectFields adds the non-null leaves of m to result; lists are leaves.
+func collectFields(m map[string]interface{}, prefix string, result map[string]interface{}) {
+	for k, v := range m {
+		switch child := v.(type) {
+		case nil:
+		case map[string]interface{}:
+			collectFields(child, prefix+k+".", result)
+		default:
+			result[prefix+k] = v
+		}
+	}
+}
+
+// TimePath returns the senergy/time_path of a service, or "" if it has none.
+func TimePath(service Service) string {
+	for _, attr := range service.Attributes {
+		if attr.Key == TimeAttributeKey && len(attr.Value) > 0 {
+			return attr.Value
+		}
+	}
+	return ""
 }
 
 // IsDeletion reports whether the message removes the point at its time without writing a new one.

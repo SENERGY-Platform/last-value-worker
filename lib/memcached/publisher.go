@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/SENERGY-Platform/go-service-base/struct-logger/attributes"
@@ -44,7 +45,8 @@ func cacheKey(envelope meta.Envelope) string {
 //   - A correction with a value replaces the entry only if its time is the time of the cached point. For any other
 //     time the cache is left alone, even if the corrected time is younger than the cached one.
 //   - A deletion of the cached point sets the youngest point that remains, read through latest, or removes the entry
-//     if there is none. A deletion of any other time leaves the cache alone.
+//     if there is none. A deletion of any other time leaves the cache alone, and so does one whose previous value the
+//     cached point doesn't hold: the table deleted other rows at that time, if any.
 //
 // latest is only called for such a deletion and must read what the table holds after the correction was written.
 func (this *Memcached) Publish(envelopes []meta.Envelope, timestamps []time.Time, service meta.Service, latest LatestReader) (sizes []int, err error) {
@@ -112,6 +114,41 @@ func cachedTime(item *memcache.Item) (t time.Time, ok bool) {
 	return t, err == nil
 }
 
+// holdsPrevious reports whether the cached value holds each of fields (see meta.Correction.PreviousFields). An entry
+// that can't be read counts as holding them, like one with a time that can't be read counts as the deleted point.
+func holdsPrevious(item *memcache.Item, fields map[string]interface{}) bool {
+	if len(fields) == 0 {
+		return true
+	}
+	var entry struct {
+		Value map[string]interface{} `json:"value"`
+	}
+	if err := json.Unmarshal(item.Value, &entry); err != nil {
+		return true
+	}
+	cached := (&meta.Correction{Previous: entry.Value}).PreviousFields(meta.Service{})
+	for path, want := range fields {
+		if !sameJSON(cached[path], want) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameJSON compares two decoded JSON values; numbers compare by value, whatever their Go type.
+func sameJSON(a interface{}, b interface{}) bool {
+	aj, aErr := json.Marshal(a)
+	bj, bErr := json.Marshal(b)
+	if aErr != nil || bErr != nil {
+		return false
+	}
+	var an, bn interface{}
+	if json.Unmarshal(aj, &an) != nil || json.Unmarshal(bj, &bn) != nil {
+		return false
+	}
+	return reflect.DeepEqual(an, bn)
+}
+
 // sameCachedTime compares at the precision of the table, which keeps microseconds.
 func sameCachedTime(cached time.Time, t time.Time) bool {
 	return cached.Round(time.Microsecond).Equal(t.Round(time.Microsecond))
@@ -154,6 +191,9 @@ func (this *Memcached) handleDeletion(envelope meta.Envelope, t time.Time, servi
 		return err
 	}
 	if cached, ok := cachedTime(item); ok && !sameCachedTime(cached, t) {
+		return nil
+	}
+	if !holdsPrevious(item, envelope.Correction.PreviousFields(service)) {
 		return nil
 	}
 	if latest == nil {

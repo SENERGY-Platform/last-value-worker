@@ -48,3 +48,32 @@ func TestEnvelopeCorrection(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviousFields(t *testing.T) {
+	withPath := Service{Attributes: []Attribute{{Key: TimeAttributeKey, Value: "m.time"}}}
+	tests := map[string]struct {
+		correction *Correction
+		service    Service
+		want       map[string]interface{}
+	}{
+		"no correction":  {correction: nil, want: map[string]interface{}{}},
+		"no previous":    {correction: &Correction{}, want: map[string]interface{}{}},
+		"empty previous": {correction: &Correction{Previous: map[string]interface{}{}}, want: map[string]interface{}{}},
+		"nested, null and list": {
+			correction: &Correction{Previous: map[string]interface{}{"m": map[string]interface{}{"level": 1.5, "unit": nil, "list": []interface{}{1.0}}}},
+			want:       map[string]interface{}{"m.level": 1.5, "m.list": []interface{}{1.0}},
+		},
+		"time path left out": {
+			correction: &Correction{Previous: map[string]interface{}{"m": map[string]interface{}{"level": 1.5, "time": "2026-12-07T10:00:00+01:00"}}},
+			service:    withPath,
+			want:       map[string]interface{}{"m.level": 1.5},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.correction.PreviousFields(tc.service); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
