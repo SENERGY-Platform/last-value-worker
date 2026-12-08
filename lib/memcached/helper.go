@@ -112,7 +112,7 @@ var ErrNoCorrectionTime = errors.New("can't determine time of point to delete: s
 func (this *Memcached) GetEnvelopeTimestamp(envelope meta.Envelope, recordTime time.Time, service meta.Service) (time.Time, error) {
 	source := envelope.Value
 	if envelope.IsDeletion() {
-		source = envelope.Correction.Previous
+		source = envelope.Correction.PreviousValue()
 		if source == nil {
 			for _, attr := range service.Attributes {
 				if attr.Key == meta.TimeAttributeKey && len(attr.Value) > 0 {

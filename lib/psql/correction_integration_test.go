@@ -378,7 +378,12 @@ func previous(level *float64) *meta.Correction {
 	if level != nil {
 		v = *level
 	}
-	return &meta.Correction{Previous: map[string]interface{}{"metrics": map[string]interface{}{"level": v}}}
+	return wrapped(map[string]interface{}{"level": v})
+}
+
+// wrapped is a correction whose previous holds the metrics given, in the form the senders write
+func wrapped(metrics map[string]interface{}) *meta.Correction {
+	return &meta.Correction{Previous: map[string]interface{}{"value": map[string]interface{}{"metrics": metrics}}}
 }
 
 // rows reads the values of the table at a time, ascending
@@ -437,15 +442,19 @@ func TestCorrectionWithPrevious(t *testing.T) {
 	e.publish([]meta.Envelope{envelope(deviceId, f(0.2), previous(f(0.1)))}, []time.Time{day(3)})
 	check("a fraction matches the stored double", day(3), 0.2, 5)
 
-	mismatch := &meta.Correction{Previous: map[string]interface{}{"metrics": map[string]interface{}{"level": "abc"}}}
+	mismatch := wrapped(map[string]interface{}{"level": "abc"})
 	e.publish([]meta.Envelope{envelope(deviceId, nil, mismatch)}, []time.Time{day(3)})
 	check("a previous value of another type matches no row", day(3), 0.2, 5)
 	e.publish([]meta.Envelope{envelope(deviceId, f(6), mismatch)}, []time.Time{day(3)})
 	check("a replacement with a previous value of another type writes the value", day(3), 0.2, 5, 6)
 
-	noColumn := &meta.Correction{Previous: map[string]interface{}{"metrics": map[string]interface{}{"level": 0.2, "gone": 1}}}
+	noColumn := wrapped(map[string]interface{}{"level": 0.2, "gone": 1})
 	e.publish([]meta.Envelope{envelope(deviceId, nil, noColumn)}, []time.Time{day(3)})
 	check("a previous field without a column matches no row", day(3), 0.2, 5, 6)
+
+	oldForm := &meta.Correction{Previous: map[string]interface{}{"metrics": map[string]interface{}{"level": 0.2}}}
+	e.publish([]meta.Envelope{envelope(deviceId, f(7), oldForm)}, []time.Time{day(3)})
+	check("previous without value names no previous value, so the time alone decides", day(3), 7)
 
 	e.publish([]meta.Envelope{envelope(deviceId, nil, previous(nil))}, []time.Time{day(2)})
 	check("null in previous compares the time only", day(2))

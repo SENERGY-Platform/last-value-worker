@@ -29,7 +29,7 @@ func TestEnvelopeCorrection(t *testing.T) {
 		deletion bool
 	}{
 		"plain":       {json: `{"device_id":"d","service_id":"s","value":{"a":1}}`},
-		"replacement": {json: `{"device_id":"d","service_id":"s","value":{"a":1},"correction":{"previous":{"a":2},"source":"x"}}`, wantCorr: &Correction{Previous: map[string]interface{}{"a": float64(2)}, Source: "x"}},
+		"replacement": {json: `{"device_id":"d","service_id":"s","value":{"a":1},"correction":{"previous":{"value":{"a":2}},"source":"x"}}`, wantCorr: &Correction{Previous: map[string]interface{}{"value": map[string]interface{}{"a": float64(2)}}, Source: "x"}},
 		"deletion":    {json: `{"device_id":"d","service_id":"s","value":null,"correction":{}}`, wantCorr: &Correction{}, deletion: true},
 		"plain null":  {json: `{"device_id":"d","service_id":"s","value":null}`},
 	}
@@ -56,15 +56,17 @@ func TestPreviousFields(t *testing.T) {
 		service    Service
 		want       map[string]interface{}
 	}{
-		"no correction":  {correction: nil, want: map[string]interface{}{}},
-		"no previous":    {correction: &Correction{}, want: map[string]interface{}{}},
-		"empty previous": {correction: &Correction{Previous: map[string]interface{}{}}, want: map[string]interface{}{}},
+		"no correction":          {correction: nil, want: map[string]interface{}{}},
+		"no previous":            {correction: &Correction{}, want: map[string]interface{}{}},
+		"empty previous":         {correction: &Correction{Previous: map[string]interface{}{}}, want: map[string]interface{}{}},
+		"previous value null":    {correction: &Correction{Previous: map[string]interface{}{"value": nil}}, want: map[string]interface{}{}},
+		"old form without value": {correction: &Correction{Previous: map[string]interface{}{"m": map[string]interface{}{"level": 1.5}}}, want: map[string]interface{}{}},
 		"nested, null and list": {
-			correction: &Correction{Previous: map[string]interface{}{"m": map[string]interface{}{"level": 1.5, "unit": nil, "list": []interface{}{1.0}}}},
+			correction: &Correction{Previous: map[string]interface{}{"value": map[string]interface{}{"m": map[string]interface{}{"level": 1.5, "unit": nil, "list": []interface{}{1.0}}}}},
 			want:       map[string]interface{}{"m.level": 1.5, "m.list": []interface{}{1.0}},
 		},
 		"time path left out": {
-			correction: &Correction{Previous: map[string]interface{}{"m": map[string]interface{}{"level": 1.5, "time": "2026-12-07T10:00:00+01:00"}}},
+			correction: &Correction{Previous: map[string]interface{}{"value": map[string]interface{}{"m": map[string]interface{}{"level": 1.5, "time": "2026-12-07T10:00:00+01:00"}}}},
 			service:    withPath,
 			want:       map[string]interface{}{"m.level": 1.5},
 		},

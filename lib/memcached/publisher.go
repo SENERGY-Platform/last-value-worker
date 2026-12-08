@@ -126,7 +126,7 @@ func holdsPrevious(item *memcache.Item, fields map[string]interface{}) bool {
 	if err := json.Unmarshal(item.Value, &entry); err != nil {
 		return true
 	}
-	cached := (&meta.Correction{Previous: entry.Value}).PreviousFields(meta.Service{})
+	cached := meta.ValueFields(entry.Value, meta.Service{})
 	for path, want := range fields {
 		if !sameJSON(cached[path], want) {
 			return false

@@ -206,8 +206,8 @@ func (publisher *Publisher) publishDevice(table string, deviceId string, envelop
 			row = buildRow(fieldNames, m, t)
 		}
 		var previous map[string]interface{}
-		if envelope.Correction.Previous != nil {
-			previous, err = flatten(deviceId, envelope.Correction.Previous, fieldNames, "")
+		if previousValue := envelope.Correction.PreviousValue(); previousValue != nil {
+			previous, err = flatten(deviceId, previousValue, fieldNames, "")
 			if err != nil {
 				log.Logger.Warn("Could not flatten previous value of correction, message ignored", attributes.ErrorKey, err)
 				continue

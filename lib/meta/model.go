@@ -88,23 +88,38 @@ type Envelope struct {
 }
 
 type Correction struct {
-	// Previous is the value the correction replaces, same form as Value; optional. If set, the correction applies only
-	// to the rows at its time that hold previous in each field previous carries (see PreviousFields).
+	// Previous mirrors the envelope of the point the correction replaces: {"value": <value in the form of Value>}.
+	// Optional. If its value is set, the correction applies only to the rows at its time that hold it in each field
+	// it carries (see PreviousFields).
 	Previous map[string]interface{} `json:"previous,omitempty"`
 	// Source names the originator of the correction, optional
 	Source string `json:"source,omitempty"`
 }
 
-// PreviousFields returns the fields a point must hold to be the one the correction replaces or deletes, keyed by
-// their dot-separated path in the value. Fields previous leaves out or sets to null are not compared, and neither is
-// the field of senergy/time_path: the time of the point is compared already. An empty result, as for a correction
-// without previous, matches every point at the time.
-func (c *Correction) PreviousFields(service Service) map[string]interface{} {
-	result := map[string]interface{}{}
+// PreviousValue returns the value of previous, or nil if the correction names none: previous is missing, null, has no
+// key value, or its value is null or not an object.
+func (c *Correction) PreviousValue() map[string]interface{} {
 	if c == nil || c.Previous == nil {
+		return nil
+	}
+	value, _ := c.Previous["value"].(map[string]interface{})
+	return value
+}
+
+// PreviousFields returns the fields a point must hold to be the one the correction replaces or deletes, see
+// ValueFields. An empty result, as for a correction without previous value, matches every point at the time.
+func (c *Correction) PreviousFields(service Service) map[string]interface{} {
+	return ValueFields(c.PreviousValue(), service)
+}
+
+// ValueFields returns the non-null fields of a value keyed by their dot-separated path, lists as one field. The field
+// of senergy/time_path is left out: the time of a point is compared on its own.
+func ValueFields(value map[string]interface{}, service Service) map[string]interface{} {
+	result := map[string]interface{}{}
+	if value == nil {
 		return result
 	}
-	collectFields(c.Previous, "", result)
+	collectFields(value, "", result)
 	if timePath := TimePath(service); timePath != "" {
 		delete(result, timePath)
 	}
