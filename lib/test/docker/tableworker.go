@@ -27,20 +27,22 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
-func Tableworker(ctx context.Context, wg *sync.WaitGroup, postgresHost string, postgresPort int, postgresUser string, postgresPw string, postgresDb string, kafkaBootstrap string, deviceManagerUrl string) (err error) {
+func Tableworker(ctx context.Context, wg *sync.WaitGroup, postgresHost string, postgresPort int, postgresUser string, postgresPw string, postgresDb string, kafkaBootstrap string, deviceRepositoryUrl string) (err error) {
 	log.Logger.Info("start tableworker")
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image:           "ghcr.io/senergy-platform/timescale-tableworker:v0.0.34",
 			AlwaysPullImage: true,
 			Env: map[string]string{
-				"POSTGRES_PW":                 postgresPw,
-				"POSTGRES_HOST":               postgresHost,
-				"POSTGRES_DB":                 postgresDb,
-				"POSTGRES_USER":               postgresUser,
-				"POSTGRES_PORT":               strconv.Itoa(postgresPort),
-				"KAFKA_BOOTSTRAP":             kafkaBootstrap,
-				"DEVICE_MANAGER_URL":          deviceManagerUrl,
+				"POSTGRES_PW":           postgresPw,
+				"POSTGRES_HOST":         postgresHost,
+				"POSTGRES_DB":           postgresDb,
+				"POSTGRES_USER":         postgresUser,
+				"POSTGRES_PORT":         strconv.Itoa(postgresPort),
+				"KAFKA_BOOTSTRAP":       kafkaBootstrap,
+				"DEVICE_REPOSITORY_URL": deviceRepositoryUrl,
+				// old name, read by tableworker images before the rename; remove once the test image reads only DEVICE_REPOSITORY_URL
+				"DEVICE_MANAGER_URL":          deviceRepositoryUrl,
 				"USE_DISTRIBUTED_HYPERTABLES": "false",
 				"DEBUG":                       "true",
 			},
