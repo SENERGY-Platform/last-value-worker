@@ -26,7 +26,12 @@ func SaramaConfig() *sarama.Config {
 	config := sarama.NewConfig()
 	config.Version = sarama.V3_6_0_0
 	config.Consumer.Group.Rebalance.Strategy = sarama.NewBalanceStrategySticky()
-	config.ChannelBufferSize = 65536
+	// sarama allocates two channels of this size for every claimed partition when the
+	// consumer starts (messages and errors), 8 bytes per slot each. With one partition per
+	// service topic, 65536 took about 4.3 GiB for 4365 topics, twice that while
+	// newConsumer replaces the consumer, which ended in OOMKilled. 1024 is about 70 MiB;
+	// ConsumeClaim then hands at most about that many messages to one listener call.
+	config.ChannelBufferSize = 1024
 	config.Net.ReadTimeout = 120 * time.Second
 	config.Net.WriteTimeout = 120 * time.Second
 	//config.Producer.MaxMessageBytes *= 100
