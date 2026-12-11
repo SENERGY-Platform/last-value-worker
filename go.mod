@@ -4,10 +4,10 @@ go 1.27
 
 require (
 	github.com/IBM/sarama v1.62.0
-	github.com/SENERGY-Platform/converter v0.0.19
+	github.com/SENERGY-Platform/converter v0.0.33
 	github.com/SENERGY-Platform/go-service-base/struct-logger v0.8.2
 	github.com/SENERGY-Platform/models/go v0.0.0-20261124133222-4fa8ec1f8523
-	github.com/SENERGY-Platform/timescale-tableworker v0.2.3
+	github.com/SENERGY-Platform/timescale-tableworker v0.2.9
 	github.com/bradfitz/gomemcache v0.0.0-20260422231931-4d751bb6e37c
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v4 v4.18.3
