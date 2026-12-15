@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SENERGY-Platform/last-value-worker/lib/config"
+	"github.com/SENERGY-Platform/last-value-worker/lib/log"
 	"github.com/SENERGY-Platform/last-value-worker/lib/meta"
 	"github.com/bradfitz/gomemcache/memcache"
 )
@@ -67,5 +69,16 @@ func TestHoldsPrevious(t *testing.T) {
 				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPublishSkipsMessageWithoutTimestamp(t *testing.T) {
+	log.InitForTest()
+	mc := &Memcached{mc: memcache.New("127.0.0.1:1"), config: &config.Config{}}
+	service := meta.Service{Id: "s", Attributes: []meta.Attribute{{Key: meta.TimeAttributeKey, Value: "energy.time"}}}
+	envelopes := []meta.Envelope{{ServiceId: "s", Value: map[string]interface{}{"energy": map[string]interface{}{"value": 1}}}}
+	_, err := mc.Publish(envelopes, []time.Time{time.Now()}, service, nil)
+	if err != nil {
+		t.Errorf("a message without its time field must be skipped, got %v", err)
 	}
 }

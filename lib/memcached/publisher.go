@@ -60,12 +60,9 @@ func (this *Memcached) Publish(envelopes []meta.Envelope, timestamps []time.Time
 	for i := range envelopes {
 		t, sErr := this.GetEnvelopeTimestamp(envelopes[i], timestamps[i], service)
 		if sErr != nil {
-			if envelopes[i].Correction != nil {
-				log.Logger.Warn("Could not get timestamp of correction, message ignored", attributes.ErrorKey, sErr)
-				continue
-			}
-			err = sErr
-			return
+			// the table skips such a message too; returning the error would stop the consumer on every restart
+			log.Logger.Warn("Could not get timestamp, message ignored", attributes.ErrorKey, sErr)
+			continue
 		}
 		if envelopes[i].IsDeletion() {
 			if sErr = this.handleDeletion(envelopes[i], t, service, latest); sErr != nil {
